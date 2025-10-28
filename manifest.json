@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Atlas Currency Pro",
+  "name": "Atlas Currency Converter",
   "version": "1.3.1",
-  "description": "Seçilen döviz miktarını seçilebilir para birimine çevirir (simgeleri de algılar).",
+  "description": "A browser extension that converts currencies on web pages using real-time exchange rates.",
   "permissions": ["storage", "scripting", "activeTab"],
   "options_page": "options.html",
   "content_scripts": [
