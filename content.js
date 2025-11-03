@@ -8,8 +8,17 @@ const flags = { "USD": "🇺🇸", "EUR": "🇪🇺", "GBP": "🇬🇧", "TRY": 
 
 let lastSelection = "";
 let lastSelectionRect = null; // 💾 Atlas için son geçerli konum
+let suppressNextMouseup = false; // Dış tık sonrası yeniden açılmayı engelle
 
-document.addEventListener("mousedown", () => {
+document.addEventListener("mousedown", (e) => {
+  // Başka bir yere tıklandığında tooltip'i kapat
+  const existingTooltip = document.getElementById("atlas-currency-tooltip");
+  if (existingTooltip && !existingTooltip.contains(e.target)) {
+    fadeOut(existingTooltip);
+    // Bu tıklamayı takiben gelecek mouseup'ta yeniden açılmayı engelle
+    suppressNextMouseup = true;
+  }
+
   const sel = window.getSelection();
   if (sel && sel.rangeCount) {
     lastSelection = sel.toString().trim();
@@ -17,7 +26,17 @@ document.addEventListener("mousedown", () => {
   }
 });
 
-document.addEventListener("mouseup", async () => {
+document.addEventListener("mouseup", async (e) => {
+  // Az önce dışarı tıklayıp kapattıysak, yeniden açmayı atla
+  if (suppressNextMouseup) {
+    suppressNextMouseup = false;
+    return;
+  }
+  // Tooltip üzerinde tıklandıysa yeniden oluşturmayı atla (ilk tıklamada feedback'in silinmesini önle)
+  const tooltipElOnUp = document.getElementById("atlas-currency-tooltip");
+  if (tooltipElOnUp && e && tooltipElOnUp.contains(e.target)) {
+    return;
+  }
   const sel = window.getSelection();
   const selection = sel.toString().trim() || lastSelection.trim();
   if (!selection) return;
@@ -88,13 +107,31 @@ function showTooltip(text, copyValue) {
   if (!tooltip) {
     tooltip = document.createElement("div");
     tooltip.id = "atlas-currency-tooltip";
-    tooltip.innerHTML = `<span id="atlas-tooltip-text">${text}</span>`;
+    tooltip.innerHTML = `
+      <span id="atlas-tooltip-text">${text}</span>
+      <span id="atlas-tooltip-feedback"></span>
+    `;
     document.body.appendChild(tooltip);
   } else {
-    tooltip.querySelector("#atlas-tooltip-text").textContent = text;
+    const existingText = tooltip.querySelector("#atlas-tooltip-text");
+    if (existingText) existingText.textContent = text;
   }
 
-  const textEl = tooltip.querySelector("#atlas-tooltip-text");
+  // Öğeleri garanti altına al (eski tooltip varsa ekle)
+  let textEl = tooltip.querySelector("#atlas-tooltip-text");
+  if (!textEl) {
+    textEl = document.createElement("span");
+    textEl.id = "atlas-tooltip-text";
+    textEl.textContent = text;
+    tooltip.appendChild(textEl);
+  }
+
+  let feedbackEl = tooltip.querySelector("#atlas-tooltip-feedback");
+  if (!feedbackEl) {
+    feedbackEl = document.createElement("span");
+    feedbackEl.id = "atlas-tooltip-feedback";
+    tooltip.appendChild(feedbackEl);
+  }
   Object.assign(tooltip.style, {
     position: "absolute",
     color: isDark ? "#fff" : "#000",
@@ -116,6 +153,31 @@ function showTooltip(text, copyValue) {
     opacity: "0"
   });
 
+  // Stil: normal metin
+  Object.assign(textEl.style, {
+    display: "inline-block",
+    transition: "opacity 0.25s ease",
+    opacity: "1"
+  });
+
+  // Stil: kopyalandı/feedback katmanı (boyutu etkilemez, merkezde)
+  Object.assign(feedbackEl.style, {
+    position: "absolute",
+    inset: "0",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    pointerEvents: "none",
+    color: isDark ? "#fff" : "#000",
+    fontWeight: "600",
+    transition: "opacity 0.25s ease",
+    opacity: "0"
+  });
+  // Eski durumdan kalma genişlik kilidi varsa sıfırla
+  tooltip.style.width = "";
+  feedbackEl.textContent = "";
+  feedbackEl.style.opacity = "0";
+
   // 🧩 Konum: selection boşsa son geçerli rect’i kullan
   const sel = window.getSelection();
   let rect = null;
@@ -126,8 +188,30 @@ function showTooltip(text, copyValue) {
   if (!rect && lastSelectionRect) rect = lastSelectionRect;
 
   if (rect) {
-    tooltip.style.top = `${rect.top + window.scrollY - 50}px`;
-    tooltip.style.left = `${rect.left + window.scrollX}px`;
+    const margin = 10; // boşluk
+    const tooltipWidth = tooltip.offsetWidth;
+    const tooltipHeight = tooltip.offsetHeight;
+
+    // Seçimin merkezine göre hizala
+    const centerX = rect.left + rect.width / 2 + window.scrollX;
+
+    // Tercihen üstte göster, sığmazsa altta
+    let top = rect.top + window.scrollY - tooltipHeight - margin;
+    const viewportTop = window.scrollY + 8;
+    if (top < viewportTop) {
+      top = rect.bottom + window.scrollY + margin;
+    }
+
+    // Yatayda tam ortala ve ekrandan taşmayı engelle
+    let left = centerX - tooltipWidth / 2;
+    const viewportLeft = window.scrollX + 8;
+    const viewportRight = window.scrollX + (document.documentElement.clientWidth || window.innerWidth) - 8;
+    const maxLeft = viewportRight - tooltipWidth;
+    if (left < viewportLeft) left = viewportLeft;
+    if (left > maxLeft) left = Math.max(viewportLeft, maxLeft);
+
+    tooltip.style.top = `${top}px`;
+    tooltip.style.left = `${left}px`;
   }
 
   requestAnimationFrame(() => {
@@ -144,27 +228,35 @@ function showTooltip(text, copyValue) {
   tooltip.onclick = async (e) => {
     e.stopPropagation();
     stopHideTimer();
+    // Genişliği kilitle ki "Kopyalandı" boyutu etkilemesin
+    const fixedWidth = tooltip.offsetWidth;
+    tooltip.style.width = `${fixedWidth}px`;
+
+    // Ana metni söndür, feedback'i merkezde hemen göster
+    textEl.style.opacity = "0";
+    feedbackEl.textContent = copyMsg;
+    // Reflow ile ilk tıklamada görünmeme ihtimalini azalt
+    void feedbackEl.getBoundingClientRect();
+    feedbackEl.style.opacity = "1";
+
+    // Panoya yazmayı dene ama UI'yı bekletme
     try {
       await navigator.clipboard.writeText(copyValue);
-      textEl.style.transition = "opacity 0.25s ease";
-      textEl.style.opacity = "0";
-
-      setTimeout(() => {
-        textEl.textContent = copyMsg;
-        textEl.style.opacity = "1";
-      }, 200);
-
-      setTimeout(() => {
-        textEl.style.opacity = "0";
-        setTimeout(() => {
-          textEl.textContent = text;
-          textEl.style.opacity = "1";
-          startHideTimer();
-        }, 200);
-      }, 1500);
     } catch (err) {
       console.error("Panoya kopyalanamadı:", err);
     }
+
+    // Bir süre sonra eski haline dön ve kilidi kaldır
+    setTimeout(() => {
+      feedbackEl.style.opacity = "0";
+      setTimeout(() => {
+        textEl.textContent = text;
+        textEl.style.opacity = "1";
+        // Genişlik kilidini kaldır, normal akışa dön
+        tooltip.style.width = "";
+        startHideTimer();
+      }, 200);
+    }, 1500);
   };
 }
 
